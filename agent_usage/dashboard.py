@@ -38,6 +38,14 @@ def build(data_dir, out):
                dense_rank() over (order by machine, harness, session_id)
         from {events} where session_id is not null
     """).fetchall()
+    # Cost per task: one row per session with spend, on the day it started.
+    # Sessions without spend (Codex, subscriptions) would only pull the median to $0.
+    tasks = con.sql(f"""
+        select strftime(min(ts)::date, '%Y-%m-%d'), machine, harness, round(sum(cost_usd), 6),
+               coalesce(bool_or(cost_source = 'estimated'), false)
+        from {events} where session_id is not null and event_type = 'model_call'
+        group by machine, harness, session_id having sum(cost_usd) > 0 order by 1
+    """).fetchall()
     inventory = {}  # machine -> harness -> installed skills
     for f in glob.glob(str(data_dir / "skills-*.json")):
         inventory[Path(f).stem.removeprefix("skills-")] = json.loads(Path(f).read_text())
@@ -45,6 +53,7 @@ def build(data_dir, out):
         "built": datetime.now(timezone.utc).isoformat(timespec="minutes"),
         "agg": agg,
         "sessions": sessions,
+        "tasks": tasks,
         "inventory": inventory,
     }
     html = (files(__package__) / "dashboard.template.html").read_text()

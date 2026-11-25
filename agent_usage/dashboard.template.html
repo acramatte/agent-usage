@@ -128,6 +128,14 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
   </section>
 
   <section class="card">
+    <h2>Cost per task</h2>
+    <p class="sub">Median spend per session over the 7 days up to each day, shaded from the 25th to the 75th percentile; a session counts on the day it started.
+      Sessions without spend (Codex, subscriptions) are left out.</p>
+    <div id="taskChart"></div>
+    <details><summary>Table view</summary><div class="scroll" id="taskTable"></div></details>
+  </section>
+
+  <section class="card">
     <div class="head">
       <h2>Models</h2>
       <div class="actions">
@@ -191,6 +199,8 @@ const svgEl = (tag, attrs = {}) => { const e = document.createElementNS("http://
 const R = DATA.agg.map(r => ({ day: r[0], m: r[1], h: r[2], t: r[3], k: r[4], n: r[5], i: r[6], o: r[7], cr: r[8], cw: r[9], c: r[10], ce: r[11], e: r[12], du: r[13] || [], nr: r[14] || 0 }));
 // Session: [day it was active, machine, harness, session number]
 const S = DATA.sessions.map(s => ({ day: s[0], m: s[1], h: s[2], id: s[3] }));
+// Task: [day the session started, machine, harness, cost, estimated]
+const T = DATA.tasks.map(t => ({ day: t[0], m: t[1], h: t[2], c: t[3], est: t[4] }));
 const state = { days: 0, h: "", m: "", modelsBy: "", q: { models: "", tools: "", skills: "" }, all: { tools: false, skills: false } };
 
 function fillSelect(id, values) {
@@ -324,6 +334,52 @@ function callsChart(rows, c) {
   host.replaceChildren(svg);
   table("callsTable", [weekly ? "Week" : "Day", ...hs, "Total"],
     buckets.map((b, i) => [b, ...hs.map(h => fmt(val[b][h])), fmt(totals[i])]).filter((_, i) => totals[i]));
+}
+// 7-day sliding median of cost per session. Each day's window reaches back
+// before the range's first day, so the line starts from a full window.
+function taskChart(c) {
+  const ts = T.filter(t => keep(t, "")), host = $("taskChart");
+  const first = c || ts[0]?.day;
+  const shift = (day, n) => { const d = new Date(day + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const pts = [];
+  if (first) for (let d = first, end = localDay(new Date()); d <= end; d = shift(d, 1)) {
+    const from = shift(d, -6), w = ts.filter(t => t.day >= from && t.day <= d).map(t => t.c).sort((a, b) => a - b);
+    // Linearly interpolated quantile, so the median of an even count is the mean of the middle two.
+    const qi = p => { const k = (w.length - 1) * p, j = Math.floor(k); return w[j] + (w[Math.ceil(k)] - w[j]) * (k - j); };
+    const n = w.length, [lo, med, hi] = n ? [qi(.25), qi(.5), qi(.75)] : [null, null, null];
+    pts.push({ d, from, n, lo, med, hi, est: ts.filter(t => t.est && t.day >= from && t.day <= d).length });
+  }
+  if (!pts.some(p => p.n)) { host.replaceChildren(el("div", { class: "empty" }, "No sessions with spend in this range")); $("taskTable").replaceChildren(); return; }
+
+  const W = Math.max(host.clientWidth || 600, 300), H = 200, ml = 48, mr = 8, mt = 8, mb = 24;
+  const max = Math.max(0.01, ...pts.map(p => p.hi || 0));
+  const step = niceStep(max / 4), top = Math.ceil(max / step) * step;
+  const y = v => mt + (H - mt - mb) * (1 - v / top);
+  const band = (W - ml - mr) / pts.length, x = i => ml + band * (i + 0.5);
+  const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "7-day median cost per task" });
+  for (let v = 0; v <= top + step / 2; v += step) {
+    svg.append(svgEl("line", { class: "gl", x1: ml, x2: W - mr, y1: y(v), y2: y(v) }));
+    const t = svgEl("text", { x: ml - 6, y: y(v) + 4, "text-anchor": "end" }); t.textContent = "$" + +v.toFixed(2); svg.append(t);
+  }
+  // Days whose window has no session break the line and the band.
+  const runs = [];
+  pts.forEach((p, i) => { if (p.med == null) return; if (!i || pts[i - 1].med == null) runs.push([]); runs.at(-1).push(i); });
+  const band25 = runs.map(r => "M" + r.map(i => `${x(i)},${y(pts[i].hi)}`).join("L") + "L" + [...r].reverse().map(i => `${x(i)},${y(pts[i].lo)}`).join("L") + "Z").join("");
+  svg.append(svgEl("path", { d: band25, fill: "var(--s1)", "fill-opacity": 0.15, stroke: "none" }));
+  const d = runs.map(r => "M" + r.map(i => `${x(i)},${y(pts[i].med)}`).join("L")).join("");
+  svg.append(svgEl("path", { d, fill: "none", stroke: "var(--s1)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  const labelEvery = Math.ceil(pts.length / Math.floor((W - ml) / 64));
+  pts.forEach((p, i) => {
+    if (i % labelEvery === 0) { const t = svgEl("text", { x: x(i), y: H - 6, "text-anchor": "middle" }); t.textContent = p.d.slice(5); svg.append(t); }
+    const hit = svgEl("rect", { class: "hit", x: ml + band * i, y: mt, width: band, height: H - mt - mb, tabindex: 0 });
+    const show = ev => showTip(ev, `${p.from} → ${p.d}`, [["var(--s1)", "Median per task", p.med == null ? "—" : usd(p.med)], ...(p.n ? [[null, "p25–p75", `${usd(p.lo)} – ${usd(p.hi)}`]] : []), [null, "Sessions", fmt(p.n)], ...(p.est ? [[null, "Estimated", fmt(p.est)]] : [])]);
+    hit.addEventListener("pointermove", show); hit.addEventListener("focus", show);
+    hit.addEventListener("pointerleave", hideTip); hit.addEventListener("blur", hideTip);
+    svg.insertBefore(hit, svg.firstChild);
+  });
+  host.replaceChildren(svg);
+  table("taskTable", ["Day", "Window", "Sessions", "p25", "Median per task", "p75"],
+    pts.filter(p => p.n).map(p => [p.d, `${p.from} → ${p.d}`, fmt(p.n), usd(p.lo), usd(p.med) + (p.est > p.n / 2 ? " est." : ""), usd(p.hi)]));
 }
 function niceStep(raw) { const p = 10 ** Math.floor(Math.log10(raw || 1)); return [1, 2, 5, 10].map(m => m * p).find(s => s >= raw) || p * 10; }
 function roundTop(x, y, w, h, r) {
@@ -490,7 +546,7 @@ function skills(rows) {
 function render() {
   const c = cutoff();
   const rows = R.filter(r => keep(r, c)), sess = S.filter(s => keep(s, c));
-  tiles(rows, sess); callsChart(rows, c); models(rows); tools(rows); skills(rows);
+  tiles(rows, sess); callsChart(rows, c); taskChart(c); models(rows); tools(rows); skills(rows);
 }
 render();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(render, 150); });
