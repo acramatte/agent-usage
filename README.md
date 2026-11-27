@@ -19,6 +19,7 @@ agent-usage ingest      # transcripts -> events-<machine>.parquet (+ skills-<mac
 agent-usage ingest --amp   # Amp threads from ampcode.com -> events-ampcode.parquet
 agent-usage dashboard   # -> dashboard.html (self-contained) and open it
 agent-usage sync --repo <user>/<dataset>   # optional, needs 'agent-usage[sync]'
+agent-usage --help     # every command, examples, environment; <command> -h for its options
 ```
 
 Data lives in `$AGENT_USAGE_DATA`, else `$XDG_DATA_HOME/agent-usage`

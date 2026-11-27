@@ -6,10 +6,25 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import webbrowser
+from importlib.metadata import version
 from pathlib import Path
 
 from . import registry
+
+EPILOG = """\
+examples:
+  agent-usage agents                  which agents are on this machine
+  agent-usage ingest                  read their transcripts into the data dir
+  agent-usage dashboard               build the page and open it
+  agent-usage sync --repo me/usage    share the data with your other machines
+
+environment:
+  AGENT_USAGE_DATA     data dir (default: $XDG_DATA_HOME/agent-usage)
+  AGENT_USAGE_HF_REPO  default --repo for sync
+
+Run 'agent-usage <command> -h' for a command's options."""
 
 
 def default_data_dir():
@@ -128,8 +143,6 @@ def sync(args):
         from huggingface_hub import HfApi, hf_hub_download
     except ImportError:
         raise SystemExit("sync needs huggingface_hub: uv tool install 'agent-usage[sync]'")
-    if not args.repo:
-        raise SystemExit("sync needs --repo <user/dataset> or AGENT_USAGE_HF_REPO")
     api = HfApi()
     api.create_repo(args.repo, repo_type="dataset", private=True, exist_ok=True)
     # private=True only applies when the dataset is new; an existing one keeps its visibility.
@@ -177,34 +190,63 @@ def main(argv=None):
     machine.add_argument("--machine", type=machine_name,
                          help=f"default: this host's name ('{AMP}' for ingest --amp)")
 
-    ap = argparse.ArgumentParser(prog="agent-usage", description=__doc__)
-    sub = ap.add_subparsers(required=True, metavar="command")
-    p = sub.add_parser("agents", help="detected agents, session files, ingested yes/no")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(fn=agents)
-    p = sub.add_parser("ingest", parents=[common, machine],
-                       help="transcripts -> events-<machine>.parquet")
+    ap = argparse.ArgumentParser(prog="agent-usage", usage="%(prog)s [-h] [-V] <command> [options]",
+                                 description=__doc__, epilog=EPILOG,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-V", "--version", action="version",
+                    version=f"%(prog)s {version('agent-usage')}")
+    sub = ap.add_subparsers(dest="command", metavar="<command>", title="commands")
+
+    def command(name, fn, summary, description, parents=()):
+        p = sub.add_parser(name, prog=f"agent-usage {name}", parents=list(parents), help=summary,
+                           description=description)
+        p.set_defaults(fn=fn)
+        return p
+
+    p = command("agents", agents, "detected agents, session files, ingested yes/no",
+                "List the agents the registry knows, how many session files each has on "
+                "this machine, and whether ingest reads them.")
+    p.add_argument("--json", action="store_true", help="print the list as JSON")
+    p = command("ingest", ingest, "transcripts -> events-<machine>.parquet",
+                "Read every supported agent's local transcripts into "
+                "<data dir>/events-<machine>.parquet. Rows of sessions an agent has "
+                "since pruned from disk are kept.", [common, machine])
     p.add_argument("--amp", action="store_true",
                    help=f"Amp threads from ampcode.com (needs the amp CLI) -> events-{AMP}.parquet")
-    p.set_defaults(fn=ingest)
-    p = sub.add_parser("dashboard", parents=[common], help="build the HTML page and open it")
+    p = command("dashboard", dashboard, "build the HTML page and open it",
+                "Build one self-contained HTML page from every events-*.parquet in the "
+                "data dir and open it in the browser.", [common])
     p.add_argument("--out", type=Path, help="default: <data dir>/dashboard.html")
-    p.add_argument("--no-open", action="store_true")
-    p.set_defaults(fn=dashboard)
-    p = sub.add_parser("sync", parents=[common, machine],
-                       help="push this machine's parquet to a Hugging Face dataset, "
-                            "pull the other machines'")
-    p.add_argument("--repo", default=os.environ.get("AGENT_USAGE_HF_REPO"))
+    p.add_argument("--no-open", action="store_true", help="build the page without opening it")
+    p = command("sync", sync, "push this machine's parquet to a Hugging Face dataset, "
+                "pull the other machines'",
+                "Push this machine's files to a private Hugging Face dataset and pull the "
+                "other machines'. Needs 'agent-usage[sync]' and a Hugging Face login.",
+                [common, machine])
+    p.add_argument("--repo", metavar="USER/DATASET", default=os.environ.get("AGENT_USAGE_HF_REPO"),
+                   help="the dataset (default: $AGENT_USAGE_HF_REPO)")
     p.add_argument("--allow-public", action="store_true",
                    help="sync even if the dataset already exists and is public")
     p.add_argument("--take-over", action="store_true",
                    help=f"make this machine the owner of {AMP}'s files, adopting the previous "
                         "owner's events and thread records")
-    p.set_defaults(fn=sync)
-    args = ap.parse_args(argv)
+
+    # Known args first, so an unknown one is reported with its command's usage.
+    args, extra = ap.parse_known_args(argv)
+    if not args.command:
+        ap.print_help(sys.stderr)
+        raise SystemExit(2)
+    cmd = sub.choices[args.command]
+    if extra:
+        cmd.error(f"unrecognized arguments: {' '.join(extra)}")
+    if args.command == "sync" and not args.repo:
+        cmd.error("--repo USER/DATASET is required (or set AGENT_USAGE_HF_REPO)")
     if "machine" in args and not args.machine:
         args.machine = AMP if getattr(args, "amp", False) else socket.gethostname().split(".")[0]
-    args.fn(args)
+    try:
+        args.fn(args)
+    except KeyboardInterrupt:
+        raise SystemExit(130)
 
 
 if __name__ == "__main__":
