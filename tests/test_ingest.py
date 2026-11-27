@@ -18,10 +18,11 @@ def home(tmp_path, monkeypatch):
     registry paths read unset, so the defaults (~/.claude, ...) apply."""
     home = tmp_path / "home"
     shutil.copytree(FIXTURES / "home", home)
-    db = sqlite3.connect(home / ".hermes/state.db")
-    db.executescript((home / ".hermes/state.sql").read_text())
-    db.commit()
-    db.close()
+    for db_path in [".hermes/state.db", ".gemini/antigravity/conversation_summaries.db"]:
+        db = sqlite3.connect(home / db_path)
+        db.executescript((home / db_path).with_suffix(".sql").read_text())
+        db.commit()
+        db.close()
     # A project Claude Code has run in, with a project-level skill.
     (home / "work/demo/.claude/skills/ship").mkdir(parents=True)
     (home / "work/demo/.claude/skills/ship/SKILL.md").write_text("---\nname: ship\n---\n")
@@ -59,6 +60,7 @@ def normalized(events):
 A_RATE = 0.5 / 311.5
 
 CC = dict(harness="claude-code", project="demo")
+AG = dict(harness="antigravity", project="my app")
 EXPECTED = [
     E(**CC, session_id="A", ts="2026-10-01T10:00:00.000Z", event_type="skill", name="review", detail="user"),
     E(**CC, session_id="A", ts="2026-10-01T10:00:01.000Z", event_type="command", name="clear", detail="user"),
@@ -118,6 +120,25 @@ EXPECTED = [
     E("hermes", "H1", "bot", "2026-09-21T14:13:30+00:00", "skill", "triage", detail="model"),
     E("hermes", "H1", "bot", "2026-09-21T14:13:33+00:00", "tool_call", "skill_view",
       is_error=False, duration_ms=1000.0),
+
+    # Antigravity: the steps after a planner step answer its calls in order; the
+    # exit code comes from the step header, not its output. Project from the
+    # summaries database (file URI decoded), subagent from G1's descriptor.
+    E(**AG, session_id="G1", ts="2026-10-03T10:00:01Z", event_type="model_call", name="gemini-4-neon-high",
+      input_tokens=100, output_tokens=20),
+    E(**AG, session_id="G1", ts="2026-10-03T10:00:01Z", event_type="tool_call", name="run_command",
+      is_error=True, duration_ms=3000.0),
+    E(**AG, session_id="G1", ts="2026-10-03T10:00:01Z", event_type="tool_call", name="read_file",
+      is_error=False, duration_ms=1000.0),
+    E(**AG, session_id="G1", ts="2026-10-03T10:00:01Z", event_type="skill", name="deploy", detail="read"),
+    # Still running in the background when the transcript ends.
+    E(**AG, session_id="G1", ts="2026-10-03T10:00:01Z", event_type="tool_call", name="run_command"),
+    E(**AG, session_id="G1", ts="2026-10-03T10:00:06Z", event_type="model_call", name="gemini-4-neon-high",
+      input_tokens=30, output_tokens=5, cache_read=100),
+    E(**AG, session_id="G2", ts="2026-10-03T10:01:01Z", event_type="model_call", name="gemini-4-flash",
+      input_tokens=10, output_tokens=2, is_subagent=True),
+    E(**AG, session_id="G2", ts="2026-10-03T10:01:01Z", event_type="tool_call", name="edit_file",
+      is_subagent=True),
 ]
 
 
@@ -134,7 +155,7 @@ def test_ingest_keeps_sessions_pruned_from_disk(home, tmp_path):
     ingest.run(data, "m1")
     counts = dict(duckdb.sql(f"select harness, count(*) from '{dest}' group by 1").fetchall())
     # Codex's session is gone from disk but kept; the others are replaced, not doubled.
-    assert counts == {"claude-code": 11, "codex": 5, "pi": 3, "omp": 4, "hermes": 5}
+    assert counts == {"claude-code": 11, "codex": 5, "pi": 3, "omp": 4, "hermes": 5, "antigravity": 8}
 
 
 def test_estimates_survive_pruning_of_reporting_session(home, tmp_path):

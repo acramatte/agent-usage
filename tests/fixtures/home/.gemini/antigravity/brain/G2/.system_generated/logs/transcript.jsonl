@@ -1,0 +1,2 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-10-03T10:01:00Z","content":"(redacted)"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-03T10:01:01Z","model":"gemini-4-flash","input_tokens":10,"cache_read_tokens":0,"output_tokens":2,"tool_calls":[{"name":"edit_file","args":{"Path":"/work/my app/main.go","Target":"a","Replacement":"b"}}]}

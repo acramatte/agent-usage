@@ -31,7 +31,7 @@ Agents are discovered from a vendored copy of
 (`agent_usage/registry/`, MIT, commit in `SOURCE`; refresh with
 `scripts/update-registry`). Its store paths drive the adapters too, so env
 overrides (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HERMES_HOME`, ...) and profiles
-(`~/.hermes/profiles/*`, `~/.omp/profiles/*`) are read. Only the five harnesses
+(`~/.hermes/profiles/*`, `~/.omp/profiles/*`) are read. Only the six harnesses
 below have usage adapters; `agents` lists the rest as found/not found. Amp is read
 from its server instead (below).
 
@@ -44,6 +44,7 @@ from its server instead (below).
 | pi | `~/.pi/agent/sessions/**/*.jsonl` | per message | reported per message | `toolCall` / `toolResult` | reads of `SKILL.md` |
 | OMP | `~/.omp/agent/sessions/**/*.jsonl`, `~/.omp/profiles/*/agent/sessions` | per message, plus side-model `model_usage` records (e.g. `find`) | reported per call | `toolCall` / `toolResult`, timed from `tool_execution_start` | `skill://<name>` or `SKILL.md` reads |
 | Hermes | `~/.hermes/state.db`, `~/.hermes/profiles/*/state.db` (read-only) | `session_model_usage` (per session × model × task) | actual, else estimated | `messages.tool_calls` | `skill_view` |
+| Antigravity (IDE and `agy` CLI) | `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl`; project and subagents from `conversation_summaries.db` (read-only) and `subagents/<id>.json` | `PLANNER_RESPONSE` steps (no cache-write or reasoning counts) | none | planner `tool_calls`, answered in order by the steps after them; errors from status and exit code | reads of `SKILL.md` |
 
 Hermes is read from its local database rather than Langfuse: same data, no API keys.
 

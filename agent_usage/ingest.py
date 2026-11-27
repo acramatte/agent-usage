@@ -1,7 +1,7 @@
 """Normalize local agent transcripts into one events table.
 
-Sources: Claude Code, Codex, pi, OMP and Hermes, at the store paths the vendored
-registry lists for them (env overrides and profiles included).
+Sources: Claude Code, Codex, pi, OMP, Hermes and Antigravity, at the store paths
+the vendored registry lists for them (env overrides and profiles included).
 
 Output: <data dir>/events-<machine>.parquet and <data dir>/skills-<machine>.json
 """
@@ -15,6 +15,7 @@ import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import duckdb
 
@@ -466,6 +467,96 @@ def hermes_rows(c, source=None):
     return out + tools.events()
 
 
+# ---------------------------------------------------------------- Antigravity
+
+# A tool step's header: its times, and a command's exit code, above its output.
+STEP_OUTPUT = re.compile(r"^(?:Command output:|Output:|Stdout:|Stderr:)", re.M)
+STEP_TIME = re.compile(r"^(Created|Completed) At: (\S+)$", re.M)
+EXIT_CODE = re.compile(r"^(?:The )?[Cc]ommand exited with code (\d+)\.", re.M)
+
+
+def antigravity_root(root):
+    """Conversation id -> (workspace dir, is subagent) for an Antigravity data
+    dir (~/.gemini/antigravity, -cli, ...): workspaces and parents from its
+    summaries database, subagents also from the descriptors their parent keeps
+    at brain/<parent>/.system_generated/subagents/<id>.json."""
+    subagents = {Path(p).stem for p in glob.glob(
+        glob.escape(str(root / "brain")) + "/*/.system_generated/subagents/*.json")}
+    convs = defaultdict(lambda: (None, False))
+    db = root / "conversation_summaries.db"
+    rows = []
+    if db.is_file():
+        c = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = c.execute("select conversation_id, workspace_uris, parent_conversation_id"
+                             " from conversation_summaries").fetchall()
+        except sqlite3.Error:
+            pass
+        finally:
+            c.close()
+    for cid, uris, parent in rows:
+        try:
+            uris = json.loads(uris or "[]")
+        except ValueError:
+            uris = []
+        ws = next((unquote(urlparse(u).path) for u in uris
+                   if isinstance(u, str) and u.startswith("file://")), None)
+        convs[cid] = (ws, bool(parent) or cid in subagents)
+    for cid in subagents - convs.keys():
+        convs[cid] = (None, True)
+    return convs
+
+
+def antigravity(files):
+    """Steps of brain/<conversation>/.system_generated/logs/transcript.jsonl.
+    Calls carry no id: the steps after a planner step answer its tool calls in
+    order. A step still RUNNING is a background task whose end is not logged."""
+    out, roots = [], {}
+    for f in files:
+        p = Path(f)
+        sid, root = p.parents[2].name, p.parents[4]
+        if root not in roots:
+            roots[root] = antigravity_root(root)
+        ws, sub = roots[root][sid]
+        tools = ToolCalls()
+        pending = []
+        for d in jsonl(f):
+            if d.get("source") != "MODEL":
+                continue
+            step = d.get("step_index")
+            common = dict(harness="antigravity", session_id=sid, ts=d.get("created_at"),
+                          project=project_of(ws), is_subagent=sub, source=source_of(f))
+            if d.get("type") == "PLANNER_RESPONSE":
+                # input_tokens excludes the cached prefix, counted in cache_read_tokens.
+                if "input_tokens" in d or "output_tokens" in d:
+                    out.append(ev(**common, event_type="model_call", name=d.get("model"),
+                        event_id=str(step), input_tokens=d.get("input_tokens") or 0,
+                        output_tokens=d.get("output_tokens") or 0,
+                        cache_read=d.get("cache_read_tokens") or 0))
+                pending = []
+                calls = d.get("tool_calls")
+                for i, call in enumerate(calls if isinstance(calls, list) else []):
+                    cid = f"{step}/{i}"
+                    tools.issue(cid, ev(**common, event_type="tool_call", name=call.get("name"), event_id=cid))
+                    pending.append(cid)
+                    skill = call.get("name") in ("read_file", "view_file") and skill_from_text(
+                        json.dumps(call.get("args")))
+                    if skill:
+                        out.append(ev(**common, event_type="skill", name=skill, detail="read",
+                                      event_id=f"{cid}/skill"))
+            elif pending:
+                cid = pending.pop(0)
+                if d.get("status") == "RUNNING":
+                    continue
+                head = STEP_OUTPUT.split(d.get("content") or "", maxsplit=1)[0]
+                code = EXIT_CODE.search(head)
+                times = dict(STEP_TIME.findall(head))
+                tools.result(cid, d.get("status") != "DONE" or bool(code and code.group(1) != "0"),
+                             duration_ms=elapsed_ms(times.get("Created"), times.get("Completed")))
+        out += tools.events()
+    return out
+
+
 # ------------------------------------------------------------ skill inventory
 
 # Personal skill roots per harness, with the env overrides the harnesses honour.
@@ -514,6 +605,7 @@ ADAPTERS = {
     "pi": ("pi", lambda p: True, lambda f, *_: pi_like("pi", f)),
     "omp": ("omp", lambda p: True, lambda f, *_: pi_like("omp", f)),
     "hermes": ("hermes", lambda p: True, lambda f, *_: hermes(f)),
+    "antigravity": ("antigravity", lambda p: True, lambda f, *_: antigravity(f)),
 }
 
 
